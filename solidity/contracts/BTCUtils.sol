@@ -518,15 +518,100 @@ library BTCUtils {
     }
 
     /// @notice          Extracts the data from an op return output
-    /// @dev             Returns hex"" if no data or not an op return
+    /// @dev             Returns hex"" if no data or not an op return.
+    ///                  Handles all valid Bitcoin push opcodes:
+    ///                  - OP_0 (0x00): empty data
+    ///                  - OP_PUSHBYTES_1 to OP_PUSHBYTES_75 (0x01-0x4b): direct push
+    ///                  - OP_PUSHDATA1 (0x4c): 1-byte length prefix
+    ///                  - OP_PUSHDATA2 (0x4d): 2-byte length prefix (little-endian)
+    ///                  - OP_PUSHDATA4 (0x4e): 4-byte length prefix (little-endian)
+    ///                  - OP_1NEGATE (0x4f): pushes -1 (0x81)
+    ///                  - OP_1 to OP_16 (0x51-0x60): push small integers 1-16
     /// @param _output   The output
     /// @return          Any data contained in the opreturn output, null if not an op return
     function extractOpReturnData(bytes memory _output) internal pure returns (bytes memory) {
+        // Check minimum length: 8 bytes value + 1 byte scriptPubKey length + 1 byte OP_RETURN
+        if (_output.length < 10) {
+            return hex"";
+        }
+
+        // Check for OP_RETURN (0x6a) at position 9
         if (_output[9] != hex"6a") {
             return hex"";
         }
-        bytes1 _dataLen = _output[10];
-        return _output.slice(11, uint256(uint8(_dataLen)));
+
+        // If scriptPubKey is just OP_RETURN with no data
+        if (_output.length == 10) {
+            return hex"";
+        }
+
+        uint8 _opcode = uint8(_output[10]);
+        uint256 _dataLen;
+        uint256 _dataStart;
+
+        // OP_0 (0x00): Push empty byte sequence
+        if (_opcode == 0x00) {
+            return hex"";
+        }
+        // OP_PUSHBYTES_1 to OP_PUSHBYTES_75 (0x01-0x4b): opcode IS the length
+        else if (_opcode >= 0x01 && _opcode <= 0x4b) {
+            _dataLen = _opcode;
+            _dataStart = 11;
+        }
+        // OP_PUSHDATA1 (0x4c): next byte is length
+        else if (_opcode == 0x4c) {
+            if (_output.length < 12) {
+                return hex"";
+            }
+            _dataLen = uint8(_output[11]);
+            _dataStart = 12;
+        }
+        // OP_PUSHDATA2 (0x4d): next 2 bytes are length (little-endian)
+        else if (_opcode == 0x4d) {
+            if (_output.length < 13) {
+                return hex"";
+            }
+            _dataLen = uint256(uint8(_output[11])) | (uint256(uint8(_output[12])) << 8);
+            _dataStart = 13;
+        }
+        // OP_PUSHDATA4 (0x4e): next 4 bytes are length (little-endian)
+        else if (_opcode == 0x4e) {
+            if (_output.length < 15) {
+                return hex"";
+            }
+            _dataLen = uint256(uint8(_output[11])) |
+                       (uint256(uint8(_output[12])) << 8) |
+                       (uint256(uint8(_output[13])) << 16) |
+                       (uint256(uint8(_output[14])) << 24);
+            _dataStart = 15;
+        }
+        // OP_1NEGATE (0x4f): pushes -1 which is represented as 0x81
+        else if (_opcode == 0x4f) {
+            bytes memory result = new bytes(1);
+            result[0] = 0x81;
+            return result;
+        }
+        // OP_RESERVED (0x50): invalid in script execution, return empty
+        else if (_opcode == 0x50) {
+            return hex"";
+        }
+        // OP_1 to OP_16 (0x51-0x60): push small integers 1-16
+        else if (_opcode >= 0x51 && _opcode <= 0x60) {
+            bytes memory result = new bytes(1);
+            result[0] = bytes1(_opcode - 0x50); // OP_1 (0x51) -> 1, OP_16 (0x60) -> 16
+            return result;
+        }
+        // Unknown opcode - return empty
+        else {
+            return hex"";
+        }
+
+        // Validate we have enough data
+        if (_output.length < _dataStart + _dataLen) {
+            return hex"";
+        }
+
+        return _output.slice(_dataStart, _dataLen);
     }
 
     /// @notice          Extracts the hash from the output script
